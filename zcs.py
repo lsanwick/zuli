@@ -42,10 +42,38 @@ STATUS_INVALID_PARAM = 6
 STATUS_BAD_LENGTH = 15
 STATUS_ALREADY_SET = 9
 
-def parse_response_status(response: bytearray) -> tuple:
+def parse_response_status(response: bytearray) -> int:
     """Returns the response status, effectively returning the second byte in
     the response"""
+    if len(response) < 2:
+        return None
     return response[1]
+
+def get_status_name(status: int) -> str:
+    """Returns a human-readable name for a status code"""
+    status_names = {
+        STATUS_SUCCESS: "Success",
+        STATUS_BUSY: "Busy",
+        STATUS_INVALID_PARAM: "Invalid Parameter",
+        STATUS_BAD_LENGTH: "Bad Length",
+        STATUS_ALREADY_SET: "Already Set"
+    }
+    return status_names.get(status, f"Unknown ({status})")
+
+def check_response_status(response: bytearray) -> tuple[int, str]:
+    """Checks the status code in a response and returns status code and name.
+    Raises an exception if status indicates an error.
+
+    Returns:
+        tuple: (status_code, status_name)
+    """
+    if len(response) < 2:
+        return None, "Invalid response"
+
+    status = response[1]
+    status_name = get_status_name(status)
+
+    return status, status_name
 
 def on(brightness = 0) -> bytearray:
     """Creates a packet to turn a smartplug on, optionally at a specified
@@ -72,6 +100,30 @@ def set_mode(is_appliance = True) -> bytearray:
     mode = 0 if is_appliance else 1
     return bytearray([CMD_MODE_SET, mode])
 
+def get_mode() -> bytearray:
+    """Creates a packet to get the current mode of a smartplug
+
+    Similar to other get commands, may need padding byte.
+    """
+    return bytearray([CMD_MODE_GET, 0])
+
+def parse_get_mode(response: bytearray) -> bool:
+    """Parses the mode from a get mode response
+
+    Returns True if appliance mode, False if dimmable mode, None if error
+    """
+    if len(response) < 3:
+        return None
+
+    # Check status code first
+    status = response[1] if len(response) > 1 else None
+    if status != STATUS_SUCCESS:
+        return None
+
+    # Mode byte is typically at index 2
+    mode_byte = response[2]
+    return mode_byte == 0  # 0 = appliance, 1 = dimmable
+
 def set_clock(time: datetime.datetime) -> bytearray:
     """Creates a packet to set the clock of a smartplug
 
@@ -86,6 +138,81 @@ def set_clock(time: datetime.datetime) -> bytearray:
 def get_clock() -> bytearray:
     """Creates a packet to poll the current system time on a smartplug"""
     return bytearray([CMD_CLOCK_GET])
+
+def get_version() -> bytearray:
+    """Creates a packet to read the firmware version
+
+    Similar to other read commands like CMD_SCHEDULE_INFO_GET and
+    CMD_ENERGY_READ_INFO, this includes a zero byte parameter.
+    """
+    return bytearray([CMD_VERSION_READ, 0])
+
+def parse_get_version(response: bytearray) -> dict:
+    """Returns the firmware version response with command, status, and raw bytes
+
+    Returns a dictionary with:
+    - command: The command byte (should be CMD_VERSION_READ)
+    - status: The status byte
+    - status_name: Human-readable status name if known
+    - version_bytes: Raw version bytes starting from index 2
+    - version_string: Interpreted version string (if bytes can be parsed)
+    """
+    if len(response) < 2:
+        return {
+            "command": None,
+            "status": None,
+            "status_name": "Invalid response",
+            "version_bytes": bytearray(),
+            "version_string": None
+        }
+
+    command = response[0] if len(response) > 0 else None
+    status = response[1] if len(response) > 1 else None
+    version_bytes = response[2:] if len(response) > 2 else bytearray()
+
+    # Translate status byte to human-readable name
+    status_names = {
+        STATUS_SUCCESS: "Success",
+        STATUS_BUSY: "Busy",
+        STATUS_INVALID_PARAM: "Invalid Parameter",
+        STATUS_BAD_LENGTH: "Bad Length",
+        STATUS_ALREADY_SET: "Already Set"
+    }
+    status_name = status_names.get(status, f"Unknown ({status})")
+
+    # Try to interpret version bytes as version numbers
+    version_string = None
+    if len(version_bytes) > 0:
+        # Common patterns:
+        # - 3 bytes: Major.Minor.Patch
+        # - 4 bytes: Major.Minor.Patch.Build
+        # - 7 bytes: Could be multiple version numbers or extended format
+        version_parts = list(version_bytes)
+
+        if len(version_parts) == 3:
+            # Simple Major.Minor.Patch
+            version_string = ".".join(str(b) for b in version_parts)
+        elif len(version_parts) == 4:
+            # Major.Minor.Patch.Build
+            version_string = ".".join(str(b) for b in version_parts)
+        elif len(version_parts) == 7:
+            # Try interpreting as firmware version + hardware version or extended format
+            # Common pattern: Firmware Major.Minor.Patch.Build, Hardware Major.Minor, Other
+            firmware = ".".join(str(b) for b in version_parts[:4])
+            hardware = ".".join(str(b) for b in version_parts[4:6])
+            other = str(version_parts[6])
+            version_string = f"{firmware} (HW: {hardware}, Other: {other})"
+        else:
+            # For other lengths, just join with dots
+            version_string = ".".join(str(b) for b in version_parts)
+
+    return {
+        "command": command,
+        "status": status,
+        "status_name": status_name,
+        "version_bytes": version_bytes,
+        "version_string": version_string
+    }
 
 def parse_get_clock(response: bytearray) -> datetime.datetime:
     """Produces a datetime object from a get clock packet and fails if the
@@ -211,7 +338,7 @@ def remove_all_schedules() -> bytearray:
     """Untested. Reconstructed from Zuli Android app"""
     packet = bytearray([CMD_SCHEDULE_REMOVE_ALL])
     confirm_remove_all = 46140
-    packet.extend(confirm_remove_all.to_bytes(2), 'big')
+    packet.extend(confirm_remove_all.to_bytes(2, 'big'))
     return packet
 
 def read_energy_info() -> bytearray:

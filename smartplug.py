@@ -47,6 +47,10 @@ def off(clients: list[BleakClient]):
 def set_mode(clients: list[BleakClient], is_appliance = True):
     return send_commands(clients, zcs.set_mode(is_appliance))
 
+async def get_mode(clients: list[BleakClient]):
+    async for response in send_commands(clients, zcs.get_mode()):
+        yield zcs.parse_get_mode(response)
+
 def sync_clock(clients: list[BleakClient]):
     return send_commands(clients, zcs.set_clock(datetime.today()))
 
@@ -57,6 +61,10 @@ async def get_clock(clients: list[BleakClient]):
 async def read_power(clients: list[BleakClient]):
     async for response in send_commands(clients, zcs.read_power()):
         yield zcs.parse_read_power(response)
+
+async def get_version(clients: list[BleakClient]):
+    async for response in send_commands(clients, zcs.get_version()):
+        yield zcs.parse_get_version(response)
 
 def add_schedule(clients: list[BleakClient], schedule: zcs.Schedule):
     return send_commands(clients, zcs.add_schedule(schedule))
@@ -77,6 +85,10 @@ async def get_client_schedules(clients: list[BleakClient]):
 
 async def remove_client_schedule(clients: list[BleakClient], i: int):
     schedule = await get_schedule(clients, i)
+    yield await send_command(clients[0], zcs.remove_schedule(schedule))
+
+async def remove_schedule_by_object(clients: list[BleakClient], schedule: zcs.Schedule):
+    """Remove a schedule using the schedule object directly"""
     yield await send_command(clients[0], zcs.remove_schedule(schedule))
 
 async def poll_all_commands(client: BleakClient):
