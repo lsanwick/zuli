@@ -386,6 +386,15 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/DeviceSchedule"
+          description: Configuration cached from the device; empty until read.
+        config_brightness:
+          type: integer
+          nullable: true
+          description: Configured brightness on the plug (what a plain ON uses); null until read.
+        clock:
+          type: string
+          format: date-time
+          description: Device clock as last read (local time); absent until read.
         power:
           $ref: "#/components/schemas/Power"
         last_sync:
@@ -395,6 +404,13 @@ components:
         scanning:
           type: boolean
           description: True while a background scan window is running.
+        diverged:
+          type: boolean
+          description: >-
+            True when the stored desired state differs from what is on the
+            plug (schedules, configured brightness or clock drift beyond
+            tolerance). Unknown device configuration counts as diverged.
+            False while disconnected.
 
     DeviceSchedule:
       type: object

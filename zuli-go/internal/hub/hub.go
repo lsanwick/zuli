@@ -101,10 +101,19 @@ type Snapshot struct {
 	Mode       byte             `json:"mode"`
 	Version    string           `json:"version,omitempty"`
 	Schedules  []DeviceSchedule `json:"schedules,omitempty"`
-	Power      *Power           `json:"power,omitempty"`
-	LastSync   *SyncReport      `json:"last_sync,omitempty"`
-	LastError  string           `json:"last_error,omitempty"`
-	Scanning   bool             `json:"scanning"`
+	// ConfigBrightness is the brightness stored in the attribute record
+	// (what a plain ON uses); nil until the config has been read. Clock is
+	// the device clock as read (RFC3339 local); empty until read.
+	ConfigBrightness *int        `json:"config_brightness,omitempty"`
+	Clock            string      `json:"clock,omitempty"`
+	Power            *Power      `json:"power,omitempty"`
+	LastSync         *SyncReport `json:"last_sync,omitempty"`
+	LastError        string      `json:"last_error,omitempty"`
+	Scanning         bool        `json:"scanning"`
+	// Diverged reports whether the stored desired state differs from what
+	// is on the plug (schedules, configured brightness or clock drift).
+	// Unknown device configuration counts as diverged.
+	Diverged bool `json:"diverged"`
 }
 
 // State is the full document pushed to clients.
@@ -140,6 +149,10 @@ type Hub struct {
 	autoNote    string
 	autoBackoff time.Duration
 	lastRefresh time.Time
+
+	// clockReadAt is when the device clock was last read (guarded by mu);
+	// divergence checks extrapolate the current device time from it.
+	clockReadAt time.Time
 
 	// Event fan-out.
 	subsMu sync.Mutex
@@ -240,6 +253,107 @@ func (h *Hub) snapshotInto(ctx context.Context) error {
 	return nil
 }
 
+// readDeviceConfigInto re-reads the device configuration: schedules,
+// configured brightness and clock. It records when the clock was read so
+// divergence checks can extrapolate the current device time.
+func (h *Hub) readDeviceConfigInto(ctx context.Context) error {
+	dev := h.current()
+	if dev == nil {
+		return nil
+	}
+	recs, err := dev.Schedules(ctx)
+	if err != nil {
+		return fmt.Errorf("read schedules: %w", err)
+	}
+	out := make([]DeviceSchedule, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, deviceScheduleDTO(r))
+	}
+	cb, cbErr := dev.ConfiguredBrightness(ctx)
+	clk, clkErr := dev.Clock(ctx)
+	h.mu.Lock()
+	h.st.Schedules = out
+	if cbErr == nil {
+		v := cb
+		h.st.ConfigBrightness = &v
+	}
+	if clkErr == nil {
+		h.st.Clock = clk.Time().Format(time.RFC3339)
+		h.clockReadAt = time.Now()
+	}
+	h.mu.Unlock()
+	return nil
+}
+
+// divergeClockTolerance mirrors Syncer.ClockTolerance: clock drift within
+// this window does not count as diverged.
+const divergeClockTolerance = 5 * time.Second
+
+// desiredMatchesDevice reports whether the plug's cached configuration
+// matches a desired state. clockRef is the wall-clock time at which the
+// device clock was read; the device clock keeps ticking, so the drift is
+// clockRef minus the reading, independent of when this runs.
+func desiredMatchesDevice(desired zuli.DesiredState, snap Snapshot, clockRef time.Time) bool {
+	want := make(map[string]bool, len(desired.Schedules))
+	for _, s := range desired.Schedules {
+		rec, err := s.Record()
+		if err != nil {
+			return false
+		}
+		want[rec.Key()] = true
+	}
+	have := make(map[string]bool, len(snap.Schedules))
+	for _, ds := range snap.Schedules {
+		rec := zuli.ScheduleRecord{
+			Action: ds.Action, Hour: ds.Hour, Minute: ds.Minute, Second: ds.Second,
+			Weekdays: ds.Weekdays, Enabled: ds.Enabled,
+		}
+		have[rec.Key()] = true
+	}
+	if len(want) != len(have) {
+		return false
+	}
+	for k := range want {
+		if !have[k] {
+			return false
+		}
+	}
+	if snap.ConfigBrightness == nil || *snap.ConfigBrightness != desired.Brightness {
+		return false
+	}
+	if desired.ClockSync {
+		if snap.Clock == "" || clockRef.IsZero() {
+			return false // clock never read: cannot claim in-sync
+		}
+		devClock, err := time.Parse(time.RFC3339, snap.Clock)
+		if err != nil {
+			return false
+		}
+		drift := clockRef.Sub(devClock)
+		if drift < -divergeClockTolerance || drift > divergeClockTolerance {
+			return false
+		}
+	}
+	return true
+}
+
+// computeDiverged reports whether the connected plug's configuration
+// differs from its stored desired state. With no stored state the default
+// desired state is assumed, so a fresh plug shows as diverged until synced.
+func (h *Hub) computeDiverged(st Snapshot) bool {
+	if !st.Connected || st.Serial == "" {
+		return false
+	}
+	h.mu.Lock()
+	clockRef := h.clockReadAt
+	h.mu.Unlock()
+	desired, err := h.store.Load(st.Serial)
+	if err != nil {
+		desired = zuli.DefaultState()
+	}
+	return !desiredMatchesDevice(desired, st, clockRef)
+}
+
 // --- public API -----------------------------------------------------------
 
 // State renders the full state document.
@@ -278,6 +392,7 @@ func (h *Hub) State() State {
 			Advertised: h.adv[p.Addr],
 		})
 	}
+	st.Diverged = h.computeDiverged(st)
 	return State{Plugs: out, Snapshot: st, Auto: auto, AutoNote: autoNote}
 }
 
@@ -311,8 +426,15 @@ func (h *Hub) Connect(key string) error {
 		h.mu.Lock()
 		h.dev = dev
 		h.st = Snapshot{Connected: true, Key: newKey, Name: info.Name, Serial: serial}
+		h.clockReadAt = time.Time{}
 		h.mu.Unlock()
-		return h.snapshotInto(ctx)
+		if err := h.snapshotInto(ctx); err != nil {
+			return err
+		}
+		// Best effort: cache the device configuration so divergence can be
+		// judged right away. A failure leaves it unknown (diverged).
+		_ = h.readDeviceConfigInto(ctx)
+		return nil
 	})
 }
 
@@ -337,6 +459,7 @@ func (h *Hub) dropConnection() error {
 		dev := h.dev
 		h.dev = nil
 		h.st = Snapshot{}
+		h.clockReadAt = time.Time{}
 		h.mu.Unlock()
 		if dev == nil {
 			return nil
@@ -414,25 +537,15 @@ func (h *Hub) Refresh() error {
 	return err
 }
 
-// DeviceSchedules re-reads and caches the schedules stored on the plug.
+// DeviceSchedules re-reads and caches the configuration stored on the plug
+// (schedules, configured brightness, clock) and returns its schedules.
 func (h *Hub) DeviceSchedules() ([]DeviceSchedule, error) {
 	err := h.dispatch(func(ctx context.Context) error {
 		dev := h.current()
 		if dev == nil {
 			return fmt.Errorf("not connected")
 		}
-		recs, err := dev.Schedules(ctx)
-		if err != nil {
-			return err
-		}
-		out := make([]DeviceSchedule, 0, len(recs))
-		for _, r := range recs {
-			out = append(out, deviceScheduleDTO(r))
-		}
-		h.mu.Lock()
-		h.st.Schedules = out
-		h.mu.Unlock()
-		return nil
+		return h.readDeviceConfigInto(ctx)
 	})
 	if err != nil {
 		return nil, err
@@ -473,7 +586,13 @@ func (h *Hub) SyncWithReport() (SyncReport, error) {
 		h.mu.Lock()
 		h.st.LastSync = &report
 		h.mu.Unlock()
-		return h.snapshotInto(ctx)
+		if err := h.snapshotInto(ctx); err != nil {
+			return err
+		}
+		// Refresh the cached configuration so divergence reflects the sync.
+		// A re-read failure must not fail an otherwise successful sync.
+		_ = h.readDeviceConfigInto(ctx)
+		return nil
 	})
 	return report, err
 }
@@ -747,14 +866,12 @@ func (h *Hub) autoConnectCycle(ctx context.Context) {
 		return // user disconnected or toggled auto off while we were connecting
 	}
 
-	// Bring the plug up to date: live telemetry, stored schedules, config sync.
+	// Bring the plug up to date: live telemetry, then config sync. Connect
+	// already cached the device configuration (schedules, brightness, clock).
 	h.setAutoNote("reading live state…")
 	h.broadcast()
 	if err := h.Refresh(); err != nil {
 		h.setAutoNote("read failed: " + err.Error())
-	}
-	if _, err := h.DeviceSchedules(); err != nil {
-		h.setAutoNote("schedule read failed: " + err.Error())
 	}
 	h.setAutoNote("syncing configuration…")
 	h.broadcast()
@@ -763,14 +880,19 @@ func (h *Hub) autoConnectCycle(ctx context.Context) {
 	if desiredKey == "" {
 		desiredKey = key
 	}
-	if _, stored, _ := h.Desired(desiredKey); stored {
-		if _, err := h.SyncWithReport(); err != nil {
+	// A plug with no stored state gets the default desired state, so it is
+	// brought up to date (clock, brightness, schedules) on first connect.
+	if _, stored, _ := h.Desired(desiredKey); !stored {
+		if err := h.SetDesired(desiredKey, zuli.DefaultState()); err != nil {
 			h.setAutoNote("auto-sync failed: " + err.Error())
-		} else {
-			h.setAutoNote("live · configuration synced")
+			h.broadcast()
+			return
 		}
+	}
+	if _, err := h.SyncWithReport(); err != nil {
+		h.setAutoNote("auto-sync failed: " + err.Error())
 	} else {
-		h.setAutoNote("live")
+		h.setAutoNote("live · configuration synced")
 	}
 	h.broadcast()
 }

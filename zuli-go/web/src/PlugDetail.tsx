@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import {
   ActionIcon,
   Badge,
@@ -6,11 +6,10 @@ import {
   Group,
   Modal,
   Slider,
-  Tabs,
   Text,
   TextInput,
 } from '@mantine/core'
-import { api, timeAgo, type DeviceSchedule, type Plug, type Snapshot } from './api'
+import { api, timeAgo, type Plug, type Snapshot } from './api'
 import DesiredEditor from './DesiredEditor'
 
 interface Props {
@@ -36,31 +35,12 @@ export default function PlugDetail({ plug, snap, busy, run }: Props) {
   const connected = snap?.connected && snap.key === plug.key
   const [renaming, setRenaming] = useState(false)
   const [name, setName] = useState(plug.name)
-  const [tab, setTab] = useState<string | null>('desired')
-  const [devSchedules, setDevSchedules] = useState<DeviceSchedule[] | null>(null)
-  const [loadingDev, setLoadingDev] = useState(false)
-
-  useEffect(() => {
-    setDevSchedules(null)
-  }, [plug.key])
-
-  // Prefer a fresh manual read; fall back to the snapshot the server keeps
-  // live (auto mode reads schedules on connect).
-  const schedules = devSchedules ?? snap?.schedules ?? null
 
   const saveName = () =>
     void run(async () => {
       await api.rename(plug.key, name)
       setRenaming(false)
     })
-
-  const loadDevSchedules = () => {
-    setLoadingDev(true)
-    void run(async () => {
-      const r = await api.deviceSchedules(plug.key)
-      setDevSchedules(r.schedules)
-    }).finally(() => setLoadingDev(false))
-  }
 
   return (
     <section className="flex flex-col gap-3 rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
@@ -158,42 +138,37 @@ export default function PlugDetail({ plug, snap, busy, run }: Props) {
       )}
 
       {connected && (
-        <Tabs value={tab} onChange={setTab}>
-          <Tabs.List>
-            <Tabs.Tab value="desired">desired state</Tabs.Tab>
-            <Tabs.Tab value="device">on the plug</Tabs.Tab>
-          </Tabs.List>
+        <div className="flex flex-col gap-4">
+          {snap?.clock && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+              <span>plug clock {new Date(snap.clock).toLocaleTimeString()}</span>
+              {snap.config_brightness != null && (
+                <span>· configured brightness {snap.config_brightness}%</span>
+              )}
+              {snap.schedules && (
+                <span>· {snap.schedules.length} schedule(s) on the plug</span>
+              )}
+            </div>
+          )}
 
-          <Tabs.Panel value="desired" pt="sm">
-            <DesiredEditor plugKey={plug.key} busy={busy} run={run} />
-          </Tabs.Panel>
+          {snap?.schedules && snap.schedules.length > 0 && (
+            <ul className="flex flex-col gap-1 text-sm">
+              {snap.schedules.map((s, i) => (
+                <li key={i} className="flex items-center gap-2">
+                  <Badge color={s.action === 1 ? 'teal' : 'gray'} variant="light">
+                    {s.enabled ? actionLabel(s.action) : `${actionLabel(s.action)} (off)`}
+                  </Badge>
+                  <span>
+                    {String(s.hour).padStart(2, '0')}:{String(s.minute).padStart(2, '0')}
+                  </span>
+                  <span className="text-xs text-zinc-500">{dayLabels(s.weekdays)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
 
-          <Tabs.Panel value="device" pt="sm">
-            {schedules === null ? (
-              <Button size="xs" variant="light" disabled={busy || loadingDev} onClick={loadDevSchedules}>
-                read schedules from plug
-              </Button>
-            ) : schedules.length === 0 ? (
-              <Text size="sm" c="dimmed">
-                no schedules stored on the plug
-              </Text>
-            ) : (
-              <ul className="flex flex-col gap-1 text-sm">
-                {schedules.map((s, i) => (
-                  <li key={i} className="flex items-center gap-2">
-                    <Badge color={s.action === 1 ? 'teal' : 'gray'} variant="light">
-                      {s.enabled ? actionLabel(s.action) : `${actionLabel(s.action)} (off)`}
-                    </Badge>
-                    <span>
-                      {String(s.hour).padStart(2, '0')}:{String(s.minute).padStart(2, '0')}
-                    </span>
-                    <span className="text-xs text-zinc-500">{dayLabels(s.weekdays)}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Tabs.Panel>
-        </Tabs>
+          <DesiredEditor plugKey={plug.key} busy={busy} run={run} diverged={snap?.diverged ?? false} />
+        </div>
       )}
 
       <Modal opened={renaming} onClose={() => setRenaming(false)} title="rename plug" size="sm">

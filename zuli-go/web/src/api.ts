@@ -44,10 +44,13 @@ export interface Snapshot {
   mode: number
   version?: string
   schedules?: DeviceSchedule[] | null
+  config_brightness?: number | null
+  clock?: string
   power?: Power | null
   last_sync?: SyncReport | null
   last_error?: string
   scanning: boolean
+  diverged: boolean
 }
 
 export interface State {
