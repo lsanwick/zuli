@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Loader, Notification, Title, Badge } from '@mantine/core'
+import { Loader, Notification, Title, Badge, Switch } from '@mantine/core'
 import { api, subscribeSSE, type State } from './api'
 import PlugList from './PlugList'
 import PlugDetail from './PlugDetail'
@@ -64,7 +64,7 @@ export default function App() {
         <Title order={1} className="!text-xl">
           Zuli
         </Title>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-3">
           {snap?.scanning && (
             <Badge variant="light" color="gray">
               scanning…
@@ -76,8 +76,19 @@ export default function App() {
             </Badge>
           )}
           {busy && <Loader size="xs" />}
+          <Switch
+            size="md"
+            label="auto"
+            checked={state?.auto ?? false}
+            disabled={state === null}
+            onChange={(e) => void run(() => api.setAuto(e.currentTarget.checked))}
+          />
         </div>
       </header>
+
+      {state?.auto_note && (
+        <div className="-mt-2 text-xs text-zinc-500">{state.auto_note}</div>
+      )}
 
       {notice && (
         <Notification color="red" onClose={() => flash(null)} withCloseButton>

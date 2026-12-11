@@ -10,7 +10,7 @@ import {
   Text,
   TextInput,
 } from '@mantine/core'
-import { api, timeAgo, type Plug, type Snapshot } from './api'
+import { api, timeAgo, type DeviceSchedule, type Plug, type Snapshot } from './api'
 import DesiredEditor from './DesiredEditor'
 
 interface Props {
@@ -37,14 +37,16 @@ export default function PlugDetail({ plug, snap, busy, run }: Props) {
   const [renaming, setRenaming] = useState(false)
   const [name, setName] = useState(plug.name)
   const [tab, setTab] = useState<string | null>('desired')
-  const [devSchedules, setDevSchedules] = useState<
-    { action: number; hour: number; minute: number; weekdays: number; enabled: boolean }[] | null
-  >(null)
+  const [devSchedules, setDevSchedules] = useState<DeviceSchedule[] | null>(null)
   const [loadingDev, setLoadingDev] = useState(false)
 
   useEffect(() => {
     setDevSchedules(null)
   }, [plug.key])
+
+  // Prefer a fresh manual read; fall back to the snapshot the server keeps
+  // live (auto mode reads schedules on connect).
+  const schedules = devSchedules ?? snap?.schedules ?? null
 
   const saveName = () =>
     void run(async () => {
@@ -167,17 +169,17 @@ export default function PlugDetail({ plug, snap, busy, run }: Props) {
           </Tabs.Panel>
 
           <Tabs.Panel value="device" pt="sm">
-            {devSchedules === null ? (
+            {schedules === null ? (
               <Button size="xs" variant="light" disabled={busy || loadingDev} onClick={loadDevSchedules}>
                 read schedules from plug
               </Button>
-            ) : devSchedules.length === 0 ? (
+            ) : schedules.length === 0 ? (
               <Text size="sm" c="dimmed">
                 no schedules stored on the plug
               </Text>
             ) : (
               <ul className="flex flex-col gap-1 text-sm">
-                {devSchedules.map((s, i) => (
+                {schedules.map((s, i) => (
                   <li key={i} className="flex items-center gap-2">
                     <Badge color={s.action === 1 ? 'teal' : 'gray'} variant="light">
                       {s.enabled ? actionLabel(s.action) : `${actionLabel(s.action)} (off)`}

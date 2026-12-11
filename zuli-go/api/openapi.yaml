@@ -41,6 +41,35 @@ paths:
               schema:
                 $ref: "#/components/schemas/State"
 
+  /api/auto:
+    put:
+      summary: Toggle auto mode
+      description: |
+        When enabled, the server keeps itself live unattended: it scans for
+        known plugs, auto-connects to a recently seen one, syncs its
+        configuration to the stored desired state, and refreshes live
+        telemetry periodically. Manual disconnect turns auto mode off;
+        re-enable it here. Status is reported as `auto_note` in the State
+        document.
+      operationId: setAuto
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/State"
+
   /api/plugs/{key}/connect:
     post:
       summary: Connect to a plug
@@ -300,6 +329,12 @@ components:
             $ref: "#/components/schemas/Plug"
         snapshot:
           $ref: "#/components/schemas/Snapshot"
+        auto:
+          type: boolean
+          description: Auto mode — the server maintains the live connection unattended.
+        auto_note:
+          type: string
+          description: Human-readable status of the auto loop (connecting, syncing, live, …).
 
     Plug:
       type: object

@@ -32,6 +32,7 @@ var webFS embed.FS
 func main() {
 	addr := flag.String("addr", ":8737", "listen address")
 	dir := flag.String("dir", "", "state directory (default $ZULI_STATE_DIR or platform config dir)")
+	noAuto := flag.Bool("no-auto", false, "start with auto mode off (no unattended scan/connect/sync)")
 	flag.Parse()
 
 	stateDir, err := resolveDir(*dir)
@@ -48,6 +49,9 @@ func main() {
 	}
 
 	h := hub.New(reg, store)
+	if *noAuto {
+		h.SetAuto(false)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	h.Run(ctx)
@@ -90,6 +94,7 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/plugs/{key}/desired", s.wrap(s.handlePutDesired))
 	mux.HandleFunc("POST /api/plugs/{key}/sync", s.wrap(s.handleSync))
 	mux.HandleFunc("PUT /api/plugs/{key}/name", s.wrap(s.handleRename))
+	mux.HandleFunc("PUT /api/auto", s.wrap(s.handleSetAuto))
 
 	// OpenAPI spec, always served fresh from source.
 	if raw, err := os.ReadFile(filepath.Join("api", "openapi.yaml")); err == nil {
@@ -337,6 +342,18 @@ func (s *server) handleSync(w http.ResponseWriter, r *http.Request) error {
 	st := s.hub.State()
 	st.Sync = &report
 	writeJSON(w, http.StatusOK, st)
+	return nil
+}
+
+func (s *server) handleSetAuto(w http.ResponseWriter, r *http.Request) error {
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return &apiErr{status: http.StatusBadRequest, msg: "bad JSON: " + err.Error()}
+	}
+	s.hub.SetAuto(body.Enabled)
+	writeJSON(w, http.StatusOK, s.hub.State())
 	return nil
 }
 

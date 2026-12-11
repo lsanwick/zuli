@@ -53,6 +53,8 @@ export interface Snapshot {
 export interface State {
   plugs: Plug[]
   snapshot: Snapshot
+  auto: boolean
+  auto_note?: string
   sync?: SyncReport | null
 }
 
@@ -114,6 +116,7 @@ export const api = {
       state,
     ),
   sync: (key: string) => request<State>('POST', `/api/plugs/${encodeURIComponent(key)}/sync`),
+  setAuto: (enabled: boolean) => request<State>('PUT', '/api/auto', { enabled }),
   rename: (key: string, name: string) =>
     request<State>('PUT', `/api/plugs/${encodeURIComponent(key)}/name`, { name }),
 }

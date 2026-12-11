@@ -23,6 +23,19 @@ const (
 	opTimeout = 25 * time.Second
 	// maxSubscribers caps SSE listeners (slow consumers get dropped, not blocked).
 	maxSubscribers = 8
+
+	// autoRefreshEvery is how often the supervisor re-reads live state from
+	// the connected plug.
+	autoRefreshEvery = 60 * time.Second
+	// autoIdlePoll is the supervisor's check interval when idle.
+	autoIdlePoll = 3 * time.Second
+	// Auto-connect retry backoff bounds.
+	autoBackoffStart = 15 * time.Second
+	autoBackoffMax   = 3 * time.Minute
+	// A plug is an auto-connect candidate if it advertised within this window,
+	// or was seen at all within candidateFresh.
+	advertisedFresh = 10 * time.Minute
+	candidateFresh  = 24 * time.Hour
 )
 
 // Plug is the JSON view of a registry entry.
@@ -98,7 +111,9 @@ type Snapshot struct {
 type State struct {
 	Plugs    []Plug      `json:"plugs"`
 	Snapshot Snapshot    `json:"snapshot"`
-	Sync     *SyncReport `json:"sync,omitempty"` // set on the sync response only
+	Auto     bool        `json:"auto"`                // auto mode on: scan/connect/sync unattended
+	AutoNote string      `json:"auto_note,omitempty"` // human-readable status of the auto loop
+	Sync     *SyncReport `json:"sync,omitempty"`      // set on the sync response only
 }
 
 // op is one queued device operation.
@@ -120,6 +135,12 @@ type Hub struct {
 	rssi map[string]int // last RSSI per addr from scans
 	adv  map[string]bool
 
+	// Auto-mode supervisor state (guarded by mu).
+	autoEnabled bool
+	autoNote    string
+	autoBackoff time.Duration
+	lastRefresh time.Time
+
 	// Event fan-out.
 	subsMu sync.Mutex
 	subs   map[chan State]struct{}
@@ -128,23 +149,27 @@ type Hub struct {
 	connectM sync.Mutex // held while connecting; scanner waits on it
 }
 
-// New builds a hub over the registry and store. Call Run to start the
-// scanner and worker goroutines.
+// New builds a hub over the registry and store. Auto mode starts enabled;
+// call Run to start the worker, scanner and supervisor goroutines.
 func New(reg *zuli.Registry, store *zuli.FileStore) *Hub {
 	return &Hub{
-		reg:   reg,
-		store: store,
-		ops:   make(chan *op, 8),
-		rssi:  map[string]int{},
-		adv:   map[string]bool{},
-		subs:  map[chan State]struct{}{},
+		reg:         reg,
+		store:       store,
+		ops:         make(chan *op, 8),
+		rssi:        map[string]int{},
+		adv:         map[string]bool{},
+		subs:        map[chan State]struct{}{},
+		autoEnabled: true,
+		autoBackoff: autoBackoffStart,
 	}
 }
 
-// Run starts the worker and scanner loops; it returns when ctx is done.
+// Run starts the worker, scanner and auto-mode supervisor; it returns when
+// ctx is done.
 func (h *Hub) Run(ctx context.Context) {
 	go h.worker(ctx)
 	go h.scanner(ctx)
+	go h.supervisor(ctx)
 }
 
 // --- worker ---------------------------------------------------------------
@@ -231,6 +256,7 @@ func (h *Hub) State() State {
 		st.LastSync = &cp
 	}
 	connectedKey := h.st.Key
+	auto, autoNote := h.autoEnabled, h.autoNote
 	h.mu.Unlock()
 
 	plugs := h.reg.List()
@@ -252,13 +278,17 @@ func (h *Hub) State() State {
 			Advertised: h.adv[p.Addr],
 		})
 	}
-	return State{Plugs: out, Snapshot: st}
+	return State{Plugs: out, Snapshot: st, Auto: auto, AutoNote: autoNote}
 }
 
-// Connect scans for and connects the named plug.
+// Connect scans for and connects the named plug. It holds scanMu for the
+// whole attempt so background scan windows never overlap the connect's own
+// scan (lock order is always connectMu then scanMu).
 func (h *Hub) Connect(key string) error {
 	h.connectM.Lock()
 	defer h.connectM.Unlock()
+	h.scanMu.Lock()
+	defer h.scanMu.Unlock()
 	return h.dispatch(func(ctx context.Context) error {
 		info, ok := h.reg.Find(key)
 		if !ok {
@@ -286,8 +316,22 @@ func (h *Hub) Connect(key string) error {
 	})
 }
 
-// Disconnect releases the current connection.
+// Disconnect releases the current connection and turns auto mode off: a
+// deliberate disconnect should not be immediately undone by the supervisor.
+// Re-enable with SetAuto(true).
 func (h *Hub) Disconnect() error {
+	h.mu.Lock()
+	h.autoEnabled = false
+	h.autoNote = ""
+	h.mu.Unlock()
+	return h.dropConnection()
+}
+
+// dropConnection releases the current connection, if any. Unlike Disconnect
+// it leaves auto mode untouched (used by the supervisor on link failure).
+func (h *Hub) dropConnection() error {
+	h.connectM.Lock()
+	defer h.connectM.Unlock()
 	return h.dispatch(func(ctx context.Context) error {
 		h.mu.Lock()
 		dev := h.dev
@@ -342,7 +386,7 @@ func (h *Hub) Off() error {
 
 // Refresh re-reads live state, version and power telemetry.
 func (h *Hub) Refresh() error {
-	return h.dispatch(func(ctx context.Context) error {
+	err := h.dispatch(func(ctx context.Context) error {
 		dev := h.current()
 		if dev == nil {
 			return fmt.Errorf("not connected")
@@ -362,6 +406,12 @@ func (h *Hub) Refresh() error {
 		}
 		return nil
 	})
+	if err == nil {
+		h.mu.Lock()
+		h.lastRefresh = time.Now()
+		h.mu.Unlock()
+	}
+	return err
 }
 
 // DeviceSchedules re-reads and caches the schedules stored on the plug.
@@ -537,19 +587,19 @@ func (h *Hub) scanner(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		// Pause while connecting or connected: the plug only advertises
-		// while disconnected, and scan/connect must not overlap.
-		h.connectM.Lock()
+		h.scanMu.Lock()
+		// Connect holds scanMu for its whole attempt, so reaching this point
+		// means no connect is in flight. Re-check connection anyway: the
+		// plug only advertises while disconnected, so skip the window.
 		h.mu.Lock()
 		connected := h.dev != nil
 		h.mu.Unlock()
-		h.connectM.Unlock()
 		if connected {
+			h.scanMu.Unlock()
 			time.Sleep(scanWindow + scanGap)
 			continue
 		}
 
-		h.scanMu.Lock()
 		h.mu.Lock()
 		h.st.Scanning = true
 		h.mu.Unlock()
@@ -579,5 +629,212 @@ func (h *Hub) scanner(ctx context.Context) {
 			return
 		case <-time.After(scanGap):
 		}
+	}
+}
+
+// --- auto-mode supervisor -----------------------------------------------------
+
+// SetAuto enables or disables auto mode. Turning it on resets the retry
+// backoff and wakes the supervisor immediately.
+func (h *Hub) SetAuto(enabled bool) {
+	h.mu.Lock()
+	h.autoEnabled = enabled
+	if enabled {
+		h.autoBackoff = autoBackoffStart
+		h.autoNote = "auto mode on"
+	} else {
+		h.autoNote = ""
+	}
+	h.mu.Unlock()
+	h.broadcast()
+}
+
+// setAutoNote records a status line for the UI (no broadcast).
+func (h *Hub) setAutoNote(note string) {
+	h.mu.Lock()
+	h.autoNote = note
+	h.mu.Unlock()
+}
+
+// pickAutoCandidate chooses a plug to auto-connect: prefer ones seen
+// advertising recently, else the most recently seen plug; ignore stale
+// entries. Returns the registry key and display name.
+func (h *Hub) pickAutoCandidate() (string, string) {
+	h.mu.Lock()
+	if h.dev != nil {
+		h.mu.Unlock()
+		return "", ""
+	}
+	adv := h.adv
+	h.mu.Unlock()
+
+	now := time.Now()
+	var bestKey, bestName string
+	var bestScore int // 2 = advertising, 1 = seen recently
+	var bestSeen time.Time
+	for _, p := range h.reg.List() {
+		score := 0
+		switch {
+		case adv[p.Addr] && now.Sub(p.LastSeen) < advertisedFresh:
+			score = 2
+		case now.Sub(p.LastSeen) < candidateFresh:
+			score = 1
+		}
+		if score == 0 {
+			continue
+		}
+		if score > bestScore || (score == bestScore && p.LastSeen.After(bestSeen)) {
+			bestKey, bestName, bestScore, bestSeen = p.Key(), p.Name, score, p.LastSeen
+		}
+	}
+	return bestKey, bestName
+}
+
+// supervisor keeps the UI live: with auto mode on it connects a known plug,
+// syncs its configuration to the stored desired state, and periodically
+// refreshes live telemetry until the link drops or auto mode is turned off.
+func (h *Hub) supervisor(ctx context.Context) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		h.mu.Lock()
+		auto, connected := h.autoEnabled, h.dev != nil
+		lastRefresh := h.lastRefresh
+		h.mu.Unlock()
+
+		if auto {
+			switch {
+			case connected:
+				if time.Since(lastRefresh) >= autoRefreshEvery {
+					h.autoCycle(ctx)
+				}
+			case h.connectInProgress():
+				// a manual connect is running; wait for it to settle
+			default:
+				h.autoConnectCycle(ctx)
+			}
+		}
+
+		if !sleepCtx(ctx, autoIdlePoll) {
+			return
+		}
+	}
+}
+
+// autoConnectCycle tries one auto-connect plus initial bring-up.
+func (h *Hub) autoConnectCycle(ctx context.Context) {
+	key, name := h.pickAutoCandidate()
+	if key == "" {
+		h.setAutoNote("scanning for plugs…")
+		return
+	}
+	h.setAutoNote("auto-connecting to " + name + "…")
+	h.broadcast()
+	if err := h.Connect(key); err != nil {
+		h.mu.Lock()
+		h.autoBackoff = min(h.autoBackoff*2, autoBackoffMax)
+		h.mu.Unlock()
+		h.setAutoNote(fmt.Sprintf("auto-connect failed (%v); retrying in %s", err, h.backoff()))
+		h.broadcast()
+		return
+	}
+	h.mu.Lock()
+	h.autoBackoff = autoBackoffStart
+	h.lastRefresh = time.Now()
+	h.mu.Unlock()
+	if !h.autoMode() {
+		return // user disconnected or toggled auto off while we were connecting
+	}
+
+	// Bring the plug up to date: live telemetry, stored schedules, config sync.
+	h.setAutoNote("reading live state…")
+	h.broadcast()
+	if err := h.Refresh(); err != nil {
+		h.setAutoNote("read failed: " + err.Error())
+	}
+	if _, err := h.DeviceSchedules(); err != nil {
+		h.setAutoNote("schedule read failed: " + err.Error())
+	}
+	h.setAutoNote("syncing configuration…")
+	h.broadcast()
+	// The registry entry may have been re-keyed addr→serial during connect.
+	desiredKey := h.connectedKey()
+	if desiredKey == "" {
+		desiredKey = key
+	}
+	if _, stored, _ := h.Desired(desiredKey); stored {
+		if _, err := h.SyncWithReport(); err != nil {
+			h.setAutoNote("auto-sync failed: " + err.Error())
+		} else {
+			h.setAutoNote("live · configuration synced")
+		}
+	} else {
+		h.setAutoNote("live")
+	}
+	h.broadcast()
+}
+
+// autoCycle periodically refreshes a connected plug; a failed read means the
+// link is gone, so drop it and let the backoff retry.
+func (h *Hub) autoCycle(ctx context.Context) {
+	h.setAutoNote("refreshing…")
+	h.broadcast()
+	if err := h.Refresh(); err != nil {
+		h.mu.Lock()
+		h.autoBackoff = min(h.autoBackoff*2, autoBackoffMax)
+		h.mu.Unlock()
+		_ = h.dropConnection()
+		h.setAutoNote(fmt.Sprintf("link lost (%v); retrying in %s", err, h.backoff()))
+		h.broadcast()
+		return
+	}
+	h.mu.Lock()
+	h.autoBackoff = autoBackoffStart
+	h.mu.Unlock()
+	h.setAutoNote("live")
+	h.broadcast()
+}
+
+// backoff reports the current retry delay for status messages.
+func (h *Hub) backoff() time.Duration {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.autoBackoff
+}
+
+// connectedKey returns the registry key of the currently connected plug.
+func (h *Hub) connectedKey() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.st.Key
+}
+
+// autoMode reports whether auto mode is enabled.
+func (h *Hub) autoMode() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.autoEnabled
+}
+
+// connectInProgress reports whether a connect is holding the locks (best
+// effort; the supervisor only uses this to avoid piling on).
+func (h *Hub) connectInProgress() bool {
+	if h.connectM.TryLock() {
+		h.connectM.Unlock()
+		return false
+	}
+	return true
+}
+
+// sleepCtx sleeps for d, returning false if ctx was cancelled first.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
 }
