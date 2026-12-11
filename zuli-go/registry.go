@@ -20,6 +20,9 @@ type PlugInfo struct {
 	Serial   string    `json:"serial,omitempty"` // set once connected
 	Addr     string    `json:"addr"`             // last platform address
 	LastSeen time.Time `json:"last_seen"`
+	// Power is the last known on/off state, recorded whenever the plug's
+	// live state is read or changed. Nil until first seen connected.
+	Power *bool `json:"power,omitempty"`
 }
 
 // Registry persists PlugInfo in a single JSON file. All methods are safe for
@@ -121,6 +124,18 @@ func (r *Registry) Rename(serialOrKey, name string) (*PlugInfo, error) {
 	p.Name = name
 	cp := *p
 	return &cp, r.save()
+}
+
+// SetPower records the last known on/off state of the plug stored under
+// key. Unknown keys are ignored: recording power is best-effort bookkeeping.
+func (r *Registry) SetPower(key string, on bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p, ok := r.plugs[key]; ok {
+		v := on
+		p.Power = &v
+		_ = r.save()
+	}
 }
 
 // Find returns the plug stored under key (serial when known, else addr).

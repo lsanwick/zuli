@@ -92,6 +92,7 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/plugs/{key}/disconnect", s.wrap(s.handleDisconnect))
 	mux.HandleFunc("POST /api/plugs/{key}/on", s.wrap(s.handleOn))
 	mux.HandleFunc("POST /api/plugs/{key}/off", s.wrap(s.handleOff))
+	mux.HandleFunc("POST /api/plugs/{key}/power", s.wrap(s.handlePlugPower))
 	mux.HandleFunc("POST /api/plugs/{key}/refresh", s.wrap(s.handleRefresh))
 	mux.HandleFunc("GET /api/plugs/{key}/device-schedules", s.wrap(s.handleDeviceSchedules))
 	mux.HandleFunc("GET /api/plugs/{key}/desired", s.wrap(s.handleGetDesired))
@@ -286,6 +287,32 @@ func (s *server) handleOff(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := s.hub.Off(); err != nil {
 		return err
+	}
+	s.hub.Broadcast()
+	writeJSON(w, http.StatusOK, s.hub.State())
+	return nil
+}
+
+// handlePlugPower turns a plug on or off via body {"on": bool}. Unlike
+// /on and /off (which require the plug to already be connected), this
+// connects a disconnected plug, toggles it, then disconnects — what the
+// UI's per-plug switch drives.
+func (s *server) handlePlugPower(w http.ResponseWriter, r *http.Request) error {
+	var body struct {
+		On *bool `json:"on"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return &apiErr{status: http.StatusBadRequest, msg: "bad JSON: " + err.Error()}
+	}
+	if body.On == nil {
+		return &apiErr{status: http.StatusBadRequest, msg: `missing "on" field`}
+	}
+	key := keyFrom(r)
+	if _, ok := s.hub.FindPlug(key); !ok {
+		return &apiErr{status: http.StatusNotFound, msg: fmt.Sprintf("plug %q not in registry", key)}
+	}
+	if err := s.hub.PowerPlug(key, *body.On); err != nil {
+		return &apiErr{status: http.StatusBadGateway, msg: err.Error()}
 	}
 	s.hub.Broadcast()
 	writeJSON(w, http.StatusOK, s.hub.State())

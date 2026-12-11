@@ -9,6 +9,8 @@ export interface Plug {
   connected: boolean
   rssi: number
   advertised: boolean
+  /** Last known on/off state; null until the plug has been connected once. */
+  power: boolean | null
 }
 
 export interface DeviceSchedule {
@@ -122,6 +124,9 @@ export const api = {
   on: (key: string, brightness?: number) =>
     request<State>('POST', `/api/plugs/${encodeURIComponent(key)}/on`, brightness === undefined ? {} : { brightness }),
   off: (key: string) => request<State>('POST', `/api/plugs/${encodeURIComponent(key)}/off`),
+  /** Turn the plug on or off; the server connects/disconnects as needed. */
+  plugPower: (key: string, on: boolean) =>
+    request<State>('POST', `/api/plugs/${encodeURIComponent(key)}/power`, { on }),
   refresh: (key: string) => request<State>('POST', `/api/plugs/${encodeURIComponent(key)}/refresh`),
   deviceSchedules: (key: string) =>
     request<{ schedules: DeviceSchedule[] }>('GET', `/api/plugs/${encodeURIComponent(key)}/device-schedules`),

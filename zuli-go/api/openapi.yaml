@@ -152,6 +152,40 @@ paths:
         "409":
           $ref: "#/components/responses/Error"
 
+  /api/plugs/{key}/power:
+    post:
+      summary: Turn the plug on or off, connecting if needed
+      description: |
+        Drives the UI's per-plug switch. A connected plug is toggled in
+        place; a disconnected one is connected, toggled, then disconnected.
+        Auto mode is turned off, as with other manual power actions.
+      operationId: plugPower
+      parameters:
+        - $ref: "#/components/parameters/key"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [on]
+              properties:
+                on:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/State"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "502":
+          $ref: "#/components/responses/Error"
+
   /api/plugs/{key}/refresh:
     post:
       summary: Re-read live state
@@ -594,6 +628,10 @@ components:
         advertised:
           type: boolean
           description: True if the latest scan sighting carried brightness data.
+        power:
+          type: boolean
+          nullable: true
+          description: Last known on/off state; null until the plug has been connected or toggled at least once.
 
     Snapshot:
       type: object

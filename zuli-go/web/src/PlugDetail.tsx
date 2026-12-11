@@ -1,3 +1,6 @@
+// Plug details, shown in a modal from a plug card: rename, connection
+// controls, the schedules stored on the plug, and the desired-config
+// editor. Power is toggled from the card's switch, not here.
 import { useState } from 'react'
 import {
   ActionIcon,
@@ -5,7 +8,6 @@ import {
   Button,
   Group,
   Modal,
-  Slider,
   Text,
   TextInput,
 } from '@mantine/core'
@@ -14,7 +16,7 @@ import DesiredEditor from './DesiredEditor'
 
 interface Props {
   plug: Plug
-  snap?: Snapshot
+  snap: Snapshot | null
   busy: boolean
   run: (fn: () => Promise<unknown>) => Promise<void>
 }
@@ -43,133 +45,89 @@ export default function PlugDetail({ plug, snap, busy, run }: Props) {
     })
 
   return (
-    <section className="flex flex-col gap-3 rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
-      <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <h2 className="truncate text-lg font-semibold">{plug.name}</h2>
-            {connected ? <Badge color="grape">connected</Badge> : <Badge color="gray">idle</Badge>}
-          </div>
-          <div className="text-xs text-zinc-500">
-            seen {timeAgo(plug.last_seen)}
-            {snap?.version && ` · v${snap.version}`}
-            {snap?.serial && ` · ${snap.serial}`}
-          </div>
-        </div>
-        <ActionIcon variant="subtle" onClick={() => { setName(plug.name); setRenaming(true) }}>
-          ✎
-        </ActionIcon>
-        {connected && (
-          <ActionIcon variant="subtle" color="red" disabled={busy} onClick={() => void run(() => api.disconnect(plug.key))}>
-            ⏻
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge color={connected ? 'grape' : 'gray'} variant="light">
+          {connected ? 'connected' : 'idle'}
+        </Badge>
+        <Text size="xs" c="dimmed">
+          seen {timeAgo(plug.last_seen)}
+        </Text>
+        <div className="ml-auto flex items-center gap-1">
+          <ActionIcon
+            variant="subtle"
+            aria-label="rename plug"
+            onClick={() => {
+              setName(plug.name)
+              setRenaming(true)
+            }}
+          >
+            ✎
           </ActionIcon>
-        )}
+          {connected ? (
+            <>
+              <Button size="xs" variant="light" disabled={busy} onClick={() => void run(() => api.refresh(plug.key))}>
+                refresh
+              </Button>
+              <Button
+                size="xs"
+                variant="subtle"
+                color="red"
+                disabled={busy}
+                onClick={() => void run(() => api.disconnect(plug.key))}
+              >
+                disconnect
+              </Button>
+            </>
+          ) : (
+            <Button
+              size="xs"
+              color="grape"
+              variant="light"
+              disabled={busy || snap?.connected === true}
+              onClick={() => void run(() => api.connect(plug.key))}
+            >
+              connect
+            </Button>
+          )}
+        </div>
       </div>
 
-      {snap?.last_error && (
+      {connected && snap?.last_error && (
         <div className="rounded border border-red-900 bg-red-950/50 p-2 text-xs text-red-300">
           {snap.last_error}
         </div>
       )}
 
-      {!connected ? (
-        <Group>
-          <Button
-            color="grape"
-            disabled={busy || snap?.connected === true}
-            onClick={() => void run(() => api.connect(plug.key))}
-          >
-            connect
-          </Button>
-          {snap?.connected && (
-            <Text size="sm" c="dimmed">
-              {snap.name} is connected — disconnect it first.
-            </Text>
-          )}
-        </Group>
-      ) : (
-        <>
-          <Group grow>
-            <Button
-              size="md"
-              color="grape"
-              variant={snap.on ? 'filled' : 'light'}
-              disabled={busy}
-              onClick={() => void run(() => api.on(plug.key, snap.brightness))}
-            >
-              {snap.on ? 'on' : 'turn on'}
-            </Button>
-            <Button
-              size="md"
-              variant={snap.on ? 'light' : 'filled'}
-              color="gray"
-              disabled={busy}
-              onClick={() => void run(() => api.off(plug.key))}
-            >
-              off
-            </Button>
-          </Group>
-
-          <div>
-            <Text size="xs" c="dimmed">
-              brightness {snap.brightness}%
-            </Text>
-            <Slider
-              value={snap.brightness}
-              min={0}
-              max={100}
-              disabled={busy || !snap.on}
-              onChange={(v) => void run(() => api.on(plug.key, v))}
-            />
-          </div>
-
-          <Group>
-            <Button size="xs" variant="light" disabled={busy} onClick={() => void run(() => api.refresh(plug.key))}>
-              refresh
-            </Button>
-            {snap.power && (
-              <Badge variant="light" color="gray">
-                {(snap.power.power_mw / 1000).toFixed(1)} W · {(snap.power.current_ma / 1000).toFixed(2)} A · pf{' '}
-                {(snap.power.pf_milli / 1000).toFixed(2)}
-              </Badge>
-            )}
-          </Group>
-        </>
+      {connected && snap?.schedules && snap.schedules.length > 0 && (
+        <section className="flex flex-col gap-2">
+          <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+            On the plug ({snap.schedules.length})
+          </h3>
+          <ul className="flex flex-col gap-1 text-sm">
+            {snap.schedules.map((s, i) => (
+              <li key={i} className="flex items-center gap-2">
+                <Badge color={s.action === 1 ? 'teal' : 'gray'} variant="light">
+                  {s.enabled ? actionLabel(s.action) : `${actionLabel(s.action)} (off)`}
+                </Badge>
+                <span>
+                  {String(s.hour).padStart(2, '0')}:{String(s.minute).padStart(2, '0')}
+                </span>
+                <span className="text-xs text-zinc-500">{dayLabels(s.weekdays)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
-      {connected && (
-        <div className="flex flex-col gap-4">
-          {snap?.clock && (
-            <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
-              <span>plug clock {new Date(snap.clock).toLocaleTimeString()}</span>
-              {snap.config_brightness != null && (
-                <span>· configured brightness {snap.config_brightness}%</span>
-              )}
-              {snap.schedules && (
-                <span>· {snap.schedules.length} schedule(s) on the plug</span>
-              )}
-            </div>
-          )}
-
-          {snap?.schedules && snap.schedules.length > 0 && (
-            <ul className="flex flex-col gap-1 text-sm">
-              {snap.schedules.map((s, i) => (
-                <li key={i} className="flex items-center gap-2">
-                  <Badge color={s.action === 1 ? 'teal' : 'gray'} variant="light">
-                    {s.enabled ? actionLabel(s.action) : `${actionLabel(s.action)} (off)`}
-                  </Badge>
-                  <span>
-                    {String(s.hour).padStart(2, '0')}:{String(s.minute).padStart(2, '0')}
-                  </span>
-                  <span className="text-xs text-zinc-500">{dayLabels(s.weekdays)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          <DesiredEditor plugKey={plug.key} busy={busy} run={run} diverged={snap?.diverged ?? false} />
-        </div>
+      {!connected && (
+        <Text size="sm" c="dimmed">
+          Save &amp; sync below stores the desired config; press connect (or
+          flip the card's switch) to push it to the plug.
+        </Text>
       )}
+
+      <DesiredEditor plugKey={plug.key} busy={busy} run={run} diverged={snap?.diverged ?? false} />
 
       <Modal opened={renaming} onClose={() => setRenaming(false)} title="rename plug" size="sm">
         <Group>
@@ -186,6 +144,6 @@ export default function PlugDetail({ plug, snap, busy, run }: Props) {
           </Button>
         </Group>
       </Modal>
-    </section>
+    </div>
   )
 }

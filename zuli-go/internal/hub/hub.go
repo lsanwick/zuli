@@ -48,6 +48,9 @@ type Plug struct {
 	Connected  bool      `json:"connected"`
 	RSSI       int       `json:"rssi"`
 	Advertised bool      `json:"advertised"`
+	// Power is the last known on/off state; null until the plug has been
+	// connected (or toggled) at least once.
+	Power *bool `json:"power"`
 }
 
 // DeviceSchedule is the JSON view of a wire schedule record.
@@ -253,7 +256,13 @@ func (h *Hub) snapshotInto(ctx context.Context) error {
 	}
 	h.mu.Lock()
 	h.st.On, h.st.Brightness, h.st.Mode = on, b, mode
+	key := h.st.Key
 	h.mu.Unlock()
+	// Remember the last known power state so the UI can show and toggle
+	// every plug as if it were the current state, even while disconnected.
+	if key != "" {
+		h.reg.SetPower(key, on)
+	}
 	return nil
 }
 
@@ -394,6 +403,7 @@ func (h *Hub) State() State {
 			Connected:  p.Key() == connectedKey && connectedKey != "",
 			RSSI:       h.rssi[p.Addr],
 			Advertised: h.adv[p.Addr],
+			Power:      p.Power,
 		})
 	}
 	st.Diverged = h.computeDiverged(st)
@@ -512,6 +522,28 @@ func (h *Hub) Off() error {
 		}
 		return h.snapshotInto(ctx)
 	})
+}
+
+// PowerPlug turns one plug on or off, whatever its connection state:
+// a connected plug is toggled in place; a disconnected one is connected,
+// toggled, then disconnected (same shape as group member power). Auto
+// mode is turned off: this is a deliberate manual action. This is the
+// operation the UI's per-plug switch drives, so it always reflects the
+// plug's state without exposing connection plumbing.
+func (h *Hub) PowerPlug(key string, on bool) error {
+	if _, ok := h.reg.Find(key); !ok {
+		return fmt.Errorf("zuli-hub: plug %q not in registry", key)
+	}
+	h.disableAutoForManualOp()
+	res := h.toggleMember(key, on)
+	if !res.OK {
+		msg := res.Error
+		if msg == "" {
+			msg = "power toggle failed"
+		}
+		return fmt.Errorf("%s", msg)
+	}
+	return nil
 }
 
 // Refresh re-reads live state, version and power telemetry.

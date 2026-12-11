@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Loader, Notification, Title, Badge, Switch } from '@mantine/core'
+import { Loader, Notification, Title, Badge, Switch, Tabs } from '@mantine/core'
 import { api, subscribeSSE, type State } from './api'
 import PlugList from './PlugList'
-import PlugDetail from './PlugDetail'
 import Groups from './Groups'
 
 export default function App() {
   const [state, setState] = useState<State | null>(null)
-  const [selKey, setSelKey] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const noticeTimer = useRef<number | undefined>(undefined)
@@ -24,15 +22,6 @@ export default function App() {
       unsub()
     }
   }, [])
-
-  // Keep a sensible selection: connected plug, else first in list.
-  useEffect(() => {
-    if (!state) return
-    const keys = state.plugs.map((p) => p.key)
-    if (selKey && keys.includes(selKey)) return
-    const connected = state.plugs.find((p) => p.connected)
-    setSelKey(connected?.key ?? keys[0] ?? null)
-  }, [state, selKey])
 
   const flash = useCallback((msg: string | null) => {
     setNotice(msg)
@@ -57,7 +46,6 @@ export default function App() {
   )
 
   const snap = state?.snapshot
-  const selected = state?.plugs.find((p) => p.key === selKey) ?? null
 
   return (
     <div className="mx-auto flex min-h-dvh max-w-2xl flex-col gap-4 p-4">
@@ -102,19 +90,20 @@ export default function App() {
           <Loader />
         </div>
       ) : (
-        <>
-          {selected && (
-            <PlugDetail plug={selected} snap={snap} busy={busy} run={run} />
-          )}
-          <Groups groups={state.groups ?? []} plugs={state.plugs} busy={busy} run={run} />
-          <PlugList
-            plugs={state.plugs}
-            selKey={selKey}
-            onSelect={setSelKey}
-            busy={busy}
-            run={run}
-          />
-        </>
+        <Tabs defaultValue="devices" keepMounted={false}>
+          <Tabs.List>
+            <Tabs.Tab value="devices">All Devices</Tabs.Tab>
+            <Tabs.Tab value="groups">Groups</Tabs.Tab>
+          </Tabs.List>
+
+          <Tabs.Panel value="devices" pt="md">
+            <PlugList plugs={state.plugs} snap={snap ?? null} busy={busy} run={run} />
+          </Tabs.Panel>
+
+          <Tabs.Panel value="groups" pt="md">
+            <Groups groups={state.groups ?? []} plugs={state.plugs} busy={busy} run={run} />
+          </Tabs.Panel>
+        </Tabs>
       )}
     </div>
   )
