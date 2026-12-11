@@ -209,11 +209,11 @@ func (gs *GroupStore) save() error {
 	return os.WriteFile(gs.path, raw, 0o644)
 }
 
+// cloneGroup deep-copies a group, normalizing nil slices to empty ones so
+// the JSON view never contains null members/schedules.
 func cloneGroup(g Group) Group {
 	out := g
-	out.Members = append([]string(nil), g.Members...)
-	if g.Schedules != nil {
-		out.Schedules = append([]zuli.Schedule(nil), g.Schedules...)
-	}
+	out.Members = append(make([]string, 0, len(g.Members)), g.Members...)
+	out.Schedules = append(make([]zuli.Schedule, 0, len(g.Schedules)), g.Schedules...)
 	return out
 }

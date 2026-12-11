@@ -19,7 +19,19 @@ export default function Groups({ groups, plugs, busy, run }: Props) {
   const [savedAt, setSavedAt] = useState<string | undefined>(undefined)
   const [results, setResults] = useState<GroupResult[] | null>(null)
 
-  const sel = groups.find((g) => g.name === selName) ?? null
+  // Server data is trusted, but normalize once so a stray null from any
+  // source can't crash rendering (e.g. groups persisted before the fix).
+  const safeGroups = useMemo(
+    () =>
+      groups.map((g) => ({
+        ...g,
+        members: g.members ?? [],
+        schedules: g.schedules ?? [],
+      })),
+    [groups],
+  )
+
+  const sel = safeGroups.find((g) => g.name === selName) ?? null
 
   // Reset the draft when switching groups; also pick up server-side
   // schedule changes (SSE pushes after a group op).
@@ -40,9 +52,9 @@ export default function Groups({ groups, plugs, busy, run }: Props) {
   // Keys already in some group.
   const assigned = useMemo(() => {
     const set = new Set<string>()
-    for (const g of groups) for (const m of g.members) set.add(m)
+    for (const g of safeGroups) for (const m of g.members) set.add(m)
     return set
-  }, [groups])
+  }, [safeGroups])
 
   const unassigned = plugs.filter((p) => !assigned.has(p.key))
 
@@ -66,7 +78,7 @@ export default function Groups({ groups, plugs, busy, run }: Props) {
 
       {groups.length > 0 && (
         <MGroup gap="xs" wrap="wrap">
-          {groups.map((g) => (
+          {safeGroups.map((g) => (
             <Badge
               key={g.name}
               size="lg"
@@ -169,7 +181,8 @@ export default function Groups({ groups, plugs, busy, run }: Props) {
             >
               all off
             </Button>
-            <ActionIcon
+            <Button
+              size="xs"
               variant="subtle"
               color="red"
               ml="auto"
@@ -182,7 +195,7 @@ export default function Groups({ groups, plugs, busy, run }: Props) {
               }
             >
               delete group
-            </ActionIcon>
+            </Button>
           </MGroup>
 
           {results && (
