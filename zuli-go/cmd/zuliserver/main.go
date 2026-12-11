@@ -47,8 +47,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	groups, err := hub.OpenGroupStore(stateDir)
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	h := hub.New(reg, store)
+	h := hub.New(reg, store, groups)
 	if *noAuto {
 		h.SetAuto(false)
 	}
@@ -94,7 +98,14 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/plugs/{key}/desired", s.wrap(s.handlePutDesired))
 	mux.HandleFunc("POST /api/plugs/{key}/sync", s.wrap(s.handleSync))
 	mux.HandleFunc("PUT /api/plugs/{key}/name", s.wrap(s.handleRename))
+	mux.HandleFunc("PUT /api/plugs/{key}/group", s.wrap(s.handleSetPlugGroup))
 	mux.HandleFunc("PUT /api/auto", s.wrap(s.handleSetAuto))
+	mux.HandleFunc("GET /api/groups", s.wrap(s.handleListGroups))
+	mux.HandleFunc("POST /api/groups", s.wrap(s.handleCreateGroup))
+	mux.HandleFunc("DELETE /api/groups/{name}", s.wrap(s.handleDeleteGroup))
+	mux.HandleFunc("PUT /api/groups/{name}/schedules", s.wrap(s.handlePutGroupSchedules))
+	mux.HandleFunc("POST /api/groups/{name}/on", s.wrap(s.handleGroupPower(true)))
+	mux.HandleFunc("POST /api/groups/{name}/off", s.wrap(s.handleGroupPower(false)))
 
 	// OpenAPI spec, always served fresh from source.
 	if raw, err := os.ReadFile(filepath.Join("api", "openapi.yaml")); err == nil {
@@ -114,7 +125,12 @@ func (s *server) routes(mux *http.ServeMux) {
 	}
 	fileServer := http.FileServer(http.FS(static))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		// SPA fallback: unknown non-API paths serve index.html.
+		// SPA fallback: unknown non-API paths serve index.html; unknown
+		// API paths get a JSON 404 so clients never see the web app.
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeErr(w, &apiErr{status: http.StatusNotFound, msg: "not found: " + r.URL.Path})
+			return
+		}
 		path := strings.TrimPrefix(r.URL.Path, "/")
 		if path == "" {
 			path = "index.html"
@@ -381,6 +397,102 @@ func (s *server) requireConnected(key string) error {
 	if !st.Snapshot.Connected || st.Snapshot.Key != key {
 		return &apiErr{status: http.StatusConflict, msg: fmt.Sprintf("plug %q is not the connected plug", key)}
 	}
+	return nil
+}
+
+// --- groups -----------------------------------------------------------------
+
+func (s *server) handleListGroups(w http.ResponseWriter, r *http.Request) error {
+	writeJSON(w, http.StatusOK, map[string]any{"groups": s.hub.Groups()})
+	return nil
+}
+
+func (s *server) handleCreateGroup(w http.ResponseWriter, r *http.Request) error {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return &apiErr{status: http.StatusBadRequest, msg: "bad JSON: " + err.Error()}
+	}
+	g, err := s.hub.CreateGroup(body.Name)
+	if err != nil {
+		if strings.Contains(err.Error(), "already exists") {
+			return &apiErr{status: http.StatusConflict, msg: err.Error()}
+		}
+		return &apiErr{status: http.StatusBadRequest, msg: err.Error()}
+	}
+	s.hub.Broadcast()
+	st := s.hub.State()
+	writeJSON(w, http.StatusOK, map[string]any{"group": g, "state": st})
+	return nil
+}
+
+func (s *server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) error {
+	if err := s.hub.DeleteGroup(r.PathValue("name")); err != nil {
+		return &apiErr{status: http.StatusNotFound, msg: err.Error()}
+	}
+	s.hub.Broadcast()
+	writeJSON(w, http.StatusOK, s.hub.State())
+	return nil
+}
+
+func (s *server) handlePutGroupSchedules(w http.ResponseWriter, r *http.Request) error {
+	var body struct {
+		Schedules []zuli.Schedule `json:"schedules"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return &apiErr{status: http.StatusBadRequest, msg: "bad JSON: " + err.Error()}
+	}
+	results, err := s.hub.SetGroupSchedules(r.PathValue("name"), body.Schedules)
+	if err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			return &apiErr{status: http.StatusNotFound, msg: err.Error()}
+		}
+		return &apiErr{status: http.StatusBadRequest, msg: err.Error()}
+	}
+	s.hub.Broadcast()
+	st := s.hub.State()
+	writeJSON(w, http.StatusOK, map[string]any{"results": results, "state": st})
+	return nil
+}
+
+func (s *server) handleGroupPower(on bool) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		results, err := s.hub.GroupPower(r.PathValue("name"), on)
+		if err != nil {
+			return &apiErr{status: http.StatusNotFound, msg: err.Error()}
+		}
+		s.hub.Broadcast()
+		st := s.hub.State()
+		writeJSON(w, http.StatusOK, map[string]any{"results": results, "state": st})
+		return nil
+	}
+}
+
+// handleSetPlugGroup assigns a plug to a group, or (with a null/empty
+// group) removes it from its group.
+func (s *server) handleSetPlugGroup(w http.ResponseWriter, r *http.Request) error {
+	var body struct {
+		Group *string `json:"group"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return &apiErr{status: http.StatusBadRequest, msg: "bad JSON: " + err.Error()}
+	}
+	key := keyFrom(r)
+	if body.Group == nil || *body.Group == "" {
+		if err := s.hub.UnassignPlug(key); err != nil {
+			return &apiErr{status: http.StatusNotFound, msg: err.Error()}
+		}
+	} else {
+		if err := s.hub.AssignPlug(key, *body.Group); err != nil {
+			if strings.Contains(err.Error(), "not in registry") {
+				return &apiErr{status: http.StatusNotFound, msg: err.Error()}
+			}
+			return &apiErr{status: http.StatusBadRequest, msg: err.Error()}
+		}
+	}
+	s.hub.Broadcast()
+	writeJSON(w, http.StatusOK, s.hub.State())
 	return nil
 }
 

@@ -193,7 +193,8 @@ paths:
   /api/plugs/{key}/desired:
     get:
       summary: Stored desired state
-      description: The app-side DesiredState for the plug's serial. If nothing is
+      description: >-
+        The app-side DesiredState for the plug's serial. If nothing is
         stored yet, returns the default state with `stored: false`.
       operationId: getDesired
       parameters:
@@ -295,6 +296,198 @@ paths:
         "404":
           $ref: "#/components/responses/Error"
 
+  /api/groups:
+    get:
+      summary: List groups
+      operationId: listGroups
+      responses:
+        "200":
+          description: All groups
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  groups:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Group"
+    post:
+      summary: Create a group
+      operationId: createGroup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 40
+      responses:
+        "200":
+          description: Created group and updated state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  group:
+                    $ref: "#/components/schemas/Group"
+                  state:
+                    $ref: "#/components/schemas/State"
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+
+  /api/groups/{name}:
+    delete:
+      summary: Delete a group
+      description: Member plugs keep their stored desired state.
+      operationId: deleteGroup
+      parameters:
+        - $ref: "#/components/parameters/groupName"
+      responses:
+        "200":
+          description: Updated state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/State"
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /api/groups/{name}/schedules:
+    put:
+      summary: Replace a group's schedule list and push it to members
+      description: >-
+        Updates the stored desired state of every member to exactly these
+        schedules. Connected members are synced in place; disconnected
+        members are connected, synced, then disconnected — one at a time.
+        Auto mode is turned off.
+      operationId: putGroupSchedules
+      parameters:
+        - $ref: "#/components/parameters/groupName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [schedules]
+              properties:
+                schedules:
+                  type: array
+                  maxItems: 10
+                  items:
+                    $ref: "#/components/schemas/Schedule"
+      responses:
+        "200":
+          description: Per-member results and updated state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/GroupResult"
+                  state:
+                    $ref: "#/components/schemas/State"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /api/groups/{name}/on:
+    post:
+      summary: Turn every member on
+      description: >-
+        Connected members are switched on in place; disconnected members
+        are connected, switched on, then disconnected — one at a time.
+        Auto mode is turned off.
+      operationId: groupPowerOn
+      parameters:
+        - $ref: "#/components/parameters/groupName"
+      responses:
+        "200":
+          description: Per-member results and updated state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/GroupResult"
+                  state:
+                    $ref: "#/components/schemas/State"
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /api/groups/{name}/off:
+    post:
+      summary: Turn every member off
+      description: Like /on, but switches every member off.
+      operationId: groupPowerOff
+      parameters:
+        - $ref: "#/components/parameters/groupName"
+      responses:
+        "200":
+          description: Per-member results and updated state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/GroupResult"
+                  state:
+                    $ref: "#/components/schemas/State"
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /api/plugs/{key}/group:
+    put:
+      summary: Assign a plug to a group, or remove it from its group
+      description: >-
+        One group per plug: assigning moves the plug out of any previous
+        group. On assignment the plug immediately receives the group's
+        schedules in its stored desired state (synced now if connected).
+        Send {"group": null} or {"group": ""} to remove the plug.
+      operationId: setPlugGroup
+      parameters:
+        - $ref: "#/components/parameters/key"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                group:
+                  type: string
+                  nullable: true
+      responses:
+        "200":
+          description: Updated state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/State"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+
 components:
   parameters:
     key:
@@ -302,6 +495,13 @@ components:
       in: path
       required: true
       description: Registry key — the plug's serial once known, else its BLE address.
+      schema:
+        type: string
+    groupName:
+      name: name
+      in: path
+      required: true
+      description: Group name (case-sensitive).
       schema:
         type: string
 
@@ -335,6 +535,40 @@ components:
         auto_note:
           type: string
           description: Human-readable status of the auto loop (connecting, syncing, live, …).
+
+    Group:
+      type: object
+      description: A named set of plugs sharing one schedule list. The group is the source of truth for member schedules.
+      properties:
+        name:
+          type: string
+        members:
+          type: array
+          description: Registry keys of member plugs (one group per plug).
+          items:
+            type: string
+        schedules:
+          type: array
+          items:
+            $ref: "#/components/schemas/Schedule"
+        updated_at:
+          type: string
+          format: date-time
+
+    GroupResult:
+      type: object
+      description: Per-member outcome of a group operation.
+      properties:
+        member:
+          type: string
+          description: Registry key of the member plug.
+        name:
+          type: string
+          description: Display name of the member plug.
+        ok:
+          type: boolean
+        error:
+          type: string
 
     Plug:
       type: object

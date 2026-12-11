@@ -3,6 +3,7 @@ import { Loader, Notification, Title, Badge, Switch } from '@mantine/core'
 import { api, subscribeSSE, type State } from './api'
 import PlugList from './PlugList'
 import PlugDetail from './PlugDetail'
+import Groups from './Groups'
 
 export default function App() {
   const [state, setState] = useState<State | null>(null)
@@ -105,6 +106,7 @@ export default function App() {
           {selected && (
             <PlugDetail plug={selected} snap={snap} busy={busy} run={run} />
           )}
+          <Groups groups={state.groups ?? []} plugs={state.plugs} busy={busy} run={run} />
           <PlugList
             plugs={state.plugs}
             selKey={selKey}

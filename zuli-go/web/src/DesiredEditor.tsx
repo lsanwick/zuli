@@ -1,16 +1,14 @@
 import { useEffect, useState } from 'react'
 import {
-  ActionIcon,
   Button,
-  Checkbox,
-  Group,
   Loader,
   NumberInput,
-  SegmentedControl,
+  Group,
   Switch,
   Text,
 } from '@mantine/core'
-import { api, DAY_NAMES, type DesiredState, type Schedule, type SyncReport } from './api'
+import { api, type DesiredState, type SyncReport } from './api'
+import ScheduleEditor from './ScheduleEditor'
 
 interface Props {
   plugKey: string
@@ -18,21 +16,6 @@ interface Props {
   run: (fn: () => Promise<unknown>) => Promise<void>
   /** Server-computed: stored desired state differs from what is on the plug. */
   diverged: boolean
-}
-
-function defaultSchedule(): Schedule {
-  return {
-    action: 'off',
-    hour: 8,
-    minute: 0,
-    second: 0,
-    weekdays: [true, true, true, true, true, true, true],
-    enabled: true,
-  }
-}
-
-function hhmm(s: { hour: number; minute: number }): string {
-  return `${String(s.hour).padStart(2, '0')}:${String(s.minute).padStart(2, '0')}`
 }
 
 export default function DesiredEditor({ plugKey, busy, run, diverged }: Props) {
@@ -65,11 +48,6 @@ export default function DesiredEditor({ plugKey, busy, run, diverged }: Props) {
 
   const update = (patch: Partial<DesiredState>) =>
     setDesired({ ...desired, ...patch })
-
-  const updateSchedule = (i: number, patch: Partial<Schedule>) => {
-    const schedules = desired.schedules.map((s, j) => (j === i ? { ...s, ...patch } : s))
-    update({ schedules })
-  }
 
   // One button: persist the draft, then push it to the plug.
   const saveAndSync = () =>
@@ -106,70 +84,10 @@ export default function DesiredEditor({ plugKey, busy, run, diverged }: Props) {
         <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
           Schedules ({desired.schedules.length})
         </h3>
-        {desired.schedules.map((s, i) => (
-          <div key={i} className="flex flex-col gap-2 rounded-lg border border-zinc-800 p-3">
-            <Group gap="sm" wrap="wrap">
-              <SegmentedControl
-                size="xs"
-                value={s.action}
-                onChange={(v) => updateSchedule(i, { action: v as Schedule['action'] })}
-                data={[
-                  { label: 'on', value: 'on' },
-                  { label: 'off', value: 'off' },
-                ]}
-              />
-              <input
-                type="time"
-                className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm"
-                value={hhmm(s)}
-                onChange={(e) => {
-                  const [h, m] = e.target.value.split(':').map(Number)
-                  if (!Number.isNaN(h) && !Number.isNaN(m)) {
-                    updateSchedule(i, { hour: h, minute: m })
-                  }
-                }}
-              />
-              <Switch
-                size="sm"
-                label="enabled"
-                checked={s.enabled}
-                onChange={(e) => updateSchedule(i, { enabled: e.currentTarget.checked })}
-              />
-              <ActionIcon
-                variant="subtle"
-                color="red"
-                ml="auto"
-                onClick={() =>
-                  update({ schedules: desired.schedules.filter((_, j) => j !== i) })
-                }
-              >
-                ✕
-              </ActionIcon>
-            </Group>
-            <Group gap={4} wrap="wrap">
-              {s.weekdays.map((on, d) => (
-                <Checkbox
-                  key={d}
-                  size="xs"
-                  label={DAY_NAMES[d]}
-                  checked={on}
-                  onChange={(e) => {
-                    const weekdays = s.weekdays.map((v, j) => (j === d ? e.currentTarget.checked : v))
-                    updateSchedule(i, { weekdays })
-                  }}
-                />
-              ))}
-            </Group>
-          </div>
-        ))}
-        <Button
-          size="xs"
-          variant="light"
-          w="fit"
-          onClick={() => update({ schedules: [...desired.schedules, defaultSchedule()] })}
-        >
-          + add schedule
-        </Button>
+        <ScheduleEditor
+          schedules={desired.schedules}
+          onChange={(schedules) => update({ schedules })}
+        />
       </section>
 
       <section className="flex flex-col gap-2 rounded-lg border border-zinc-800 p-3">

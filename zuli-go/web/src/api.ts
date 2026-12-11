@@ -53,12 +53,27 @@ export interface Snapshot {
   diverged: boolean
 }
 
+export interface Group {
+  name: string
+  members: string[] // registry keys of member plugs
+  schedules: Schedule[]
+  updated_at?: string
+}
+
+export interface GroupResult {
+  member: string
+  name: string
+  ok: boolean
+  error?: string
+}
+
 export interface State {
   plugs: Plug[]
   snapshot: Snapshot
   auto: boolean
   auto_note?: string
   sync?: SyncReport | null
+  groups: Group[]
 }
 
 export type ScheduleAction = 'on' | 'off'
@@ -122,6 +137,22 @@ export const api = {
   setAuto: (enabled: boolean) => request<State>('PUT', '/api/auto', { enabled }),
   rename: (key: string, name: string) =>
     request<State>('PUT', `/api/plugs/${encodeURIComponent(key)}/name`, { name }),
+  setPlugGroup: (key: string, group: string | null) =>
+    request<State>('PUT', `/api/plugs/${encodeURIComponent(key)}/group`, { group }),
+  createGroup: (name: string) =>
+    request<{ group: Group; state: State }>('POST', '/api/groups', { name }),
+  deleteGroup: (name: string) => request<State>('DELETE', `/api/groups/${encodeURIComponent(name)}`),
+  putGroupSchedules: (name: string, schedules: Schedule[]) =>
+    request<{ results: GroupResult[]; state: State }>(
+      'PUT',
+      `/api/groups/${encodeURIComponent(name)}/schedules`,
+      { schedules },
+    ),
+  groupPower: (name: string, on: boolean) =>
+    request<{ results: GroupResult[]; state: State }>(
+      'POST',
+      `/api/groups/${encodeURIComponent(name)}/${on ? 'on' : 'off'}`,
+    ),
 }
 
 // subscribeSSE opens the live event stream and calls back on each state push.

@@ -123,6 +123,7 @@ type State struct {
 	Auto     bool        `json:"auto"`                // auto mode on: scan/connect/sync unattended
 	AutoNote string      `json:"auto_note,omitempty"` // human-readable status of the auto loop
 	Sync     *SyncReport `json:"sync,omitempty"`      // set on the sync response only
+	Groups   []Group     `json:"groups"`              // persistent plug groups
 }
 
 // op is one queued device operation.
@@ -133,8 +134,9 @@ type op struct {
 
 // Hub coordinates BLE access. Create with New and run with Run.
 type Hub struct {
-	reg   *zuli.Registry
-	store *zuli.FileStore
+	reg    *zuli.Registry
+	store  *zuli.FileStore
+	groups *GroupStore
 
 	ops chan *op
 
@@ -162,12 +164,14 @@ type Hub struct {
 	connectM sync.Mutex // held while connecting; scanner waits on it
 }
 
-// New builds a hub over the registry and store. Auto mode starts enabled;
-// call Run to start the worker, scanner and supervisor goroutines.
-func New(reg *zuli.Registry, store *zuli.FileStore) *Hub {
+// New builds a hub over the registry, desired-state store and group store.
+// Auto mode starts enabled; call Run to start the worker, scanner and
+// supervisor goroutines.
+func New(reg *zuli.Registry, store *zuli.FileStore, groups *GroupStore) *Hub {
 	return &Hub{
 		reg:         reg,
 		store:       store,
+		groups:      groups,
 		ops:         make(chan *op, 8),
 		rssi:        map[string]int{},
 		adv:         map[string]bool{},
@@ -393,7 +397,7 @@ func (h *Hub) State() State {
 		})
 	}
 	st.Diverged = h.computeDiverged(st)
-	return State{Plugs: out, Snapshot: st, Auto: auto, AutoNote: autoNote}
+	return State{Plugs: out, Snapshot: st, Auto: auto, AutoNote: autoNote, Groups: h.groups.List()}
 }
 
 // Connect scans for and connects the named plug. It holds scanMu for the
@@ -434,6 +438,9 @@ func (h *Hub) Connect(key string) error {
 		// Best effort: cache the device configuration so divergence can be
 		// judged right away. A failure leaves it unknown (diverged).
 		_ = h.readDeviceConfigInto(ctx)
+		// Group membership: migrate stale addr keys and seed/sync this plug
+		// from its group, if it belongs to one. Best effort.
+		_ = h.groupHookOnConnect(ctx, dev, []string{key, info.Addr}, serial)
 		return nil
 	})
 }
